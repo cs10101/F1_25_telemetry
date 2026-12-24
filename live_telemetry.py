@@ -1,4 +1,8 @@
+import argparse
+import ipaddress
+import signal
 import socket
+import sys
 import struct
 
 from telemetry.state import TelemetryState
@@ -116,8 +120,12 @@ def print_dashboard():
 def parse_packet_header(data):
 
     # this for loop is used to iterate through the HEADER_CANDIDATES list and check if the packet is valid
+<<<<<<< HEAD
     is_f1_25 = data[:2] == b"\xe9\x07"
     candidates = HEADER_CANDIDATES[1:] if is_f1_25 else HEADER_CANDIDATES
+=======
+    candidates = HEADER_CANDIDATES[1:] if data[:2] == b"\xe9\x07" else HEADER_CANDIDATES
+>>>>>>> c09310e80e72ae09fa8db9941e068e3901c66824
     for header_size, packet_id_offset, player_car_index_offset in candidates:
 
         # if the length of the data is less than the header size, then the packet is not valid and it will continue to the next iteration of the for loop
@@ -294,8 +302,13 @@ def update_dashboard_from_packet(data, *, render=print_dashboard):
 
         latest_lap["behind"] = behind_display
 
+<<<<<<< HEAD
         if render is not None:
             recorder.record(state)
+=======
+        recorder.record(state) # record the state of the players car after updating the latest lap data
+        if render is not None:
+>>>>>>> c09310e80e72ae09fa8db9941e068e3901c66824
             render()
         return True
 
@@ -355,33 +368,62 @@ def update_dashboard_from_packet(data, *, render=print_dashboard):
 
 # this is the main function which is used to start the UDP socket and listen for data being sent by the game. it will call the update_dashboard_from_packet() function to update the dashboard
 # it will also call the recorder.record() function to record the state of the players car throughout the session.
+def port_number(value):
+    number = int(value)
+    if not 1 <= number <= 65535:
+        raise argparse.ArgumentTypeError("UDP port must be between 1 and 65535")
+    return number
+
+
 def main():
+    parser = argparse.ArgumentParser(description="Record F1 25 UDP telemetry and optionally relay a copy.")
+    parser.add_argument("--port", type=port_number, default=UDP_PORT)
+    parser.add_argument("--forward-to", type=ipaddress.IPv4Address, metavar="MAC_IP")
+    parser.add_argument("--forward-port", type=port_number, default=UDP_PORT)
+    parser.add_argument("--quiet", action="store_true", help="Log session events without redrawing the terminal")
+    args = parser.parse_args()
+    if args.forward_to is not None and (
+        args.forward_to.is_multicast or args.forward_to.is_unspecified or
+        args.forward_to == ipaddress.IPv4Address("255.255.255.255")
+    ):
+        parser.error("--forward-to must be a unicast IPv4 address")
+
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    render = None if args.quiet else print_dashboard
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.bind((UDP_IP, UDP_PORT))
-
-        print("Listening for live F1 25 telemetry...")
-
-        recorder.start()
-
-        # the try and except block is used to handle the KeyboardInterrupt exception which is raised when the user presses Ctrl+c to stop the program
+        sock.bind((UDP_IP, args.port))
+        print(f"Listening for F1 25 telemetry on UDP {args.port}", flush=True)
+        forward = None
         try:
+            if args.forward_to is not None:
+                forward = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                forward.connect((str(args.forward_to), args.forward_port))
+                forward.setblocking(False)
+                own_sender = forward.getsockname()
+                print(f"Forwarding F1 25 packets to {args.forward_to}:{args.forward_port}", flush=True)
+            recorder.start()
+            warned = False
             while True:
-                data, _ = sock.recvfrom(4096)
-                update_dashboard_from_packet(data)
-
-                #recorder.record(state)
-
-                if state.world_x is not None:
-                    print(
-                        f"\nMOTION TEST | "
-                        f"X: {state.world_x:.2f} | "
-                        f"Y: {state.world_y:.2f} | "
-                        f"Z: {state.world_z:.2f}"
-                    )
+                data, sender = sock.recvfrom(65535)
+                if forward is not None and sender == own_sender:
+                    continue  # Ignore our own copy if the destination points back here.
+                if forward is not None and len(data) >= 29 and data[:2] == b"\xe9\x07":
+                    try:
+                        forward.send(data)
+                        warned = False
+                    except OSError as error:
+                        if not warned:
+                            print(f"Forwarding failed; server recording continues: {error}",
+                                  file=sys.stderr, flush=True)
+                            warned = True
+                update_dashboard_from_packet(data, render=render)
         except KeyboardInterrupt:
-            recorder.stop() # recorder is also stopped in the event of a KeyboardInterrupt
-            print("\nTelemetry listener stopped.")
+            print("Telemetry listener stopped.")
+        finally:
+            recorder.stop()
+            if forward is not None:
+                forward.close()
 
-# this is the entry point of the program. it will call the main() function to start the UDP socket and listen for data being sent by the game
+
 if __name__ == "__main__":
     main()
