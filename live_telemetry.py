@@ -116,7 +116,9 @@ def print_dashboard():
 def parse_packet_header(data):
 
     # this for loop is used to iterate through the HEADER_CANDIDATES list and check if the packet is valid
-    for header_size, packet_id_offset, player_car_index_offset in HEADER_CANDIDATES:
+    is_f1_25 = data[:2] == b"\xe9\x07"
+    candidates = HEADER_CANDIDATES[1:] if is_f1_25 else HEADER_CANDIDATES
+    for header_size, packet_id_offset, player_car_index_offset in candidates:
 
         # if the length of the data is less than the header size, then the packet is not valid and it will continue to the next iteration of the for loop
         if len(data) < header_size:
@@ -131,6 +133,8 @@ def parse_packet_header(data):
             continue
 
         player_car_index = data[player_car_index_offset]
+        if player_car_index >= 22:
+            continue
 
         # the required size of the packet is calculated based on the header size, packetID, and the player car index
         # if the packet ID is MOTION_PACKET_ID, then the required size is calculated as the header size plus the player car index multiplied by the MOTION_DATA_SIZE plus the
@@ -155,7 +159,7 @@ def parse_packet_header(data):
 
 # this fucntion is used to update the dashboard with the latest data being sent by the game.
 # it will parse the data being sent by the game and update the latest_lap, latest_car, and the latest_status dictionaries with the latest data as well as the state of the players car
-def update_dashboard_from_packet(data):
+def update_dashboard_from_packet(data, *, render=print_dashboard):
     header = parse_packet_header(data)
     if header is None:
         return False
@@ -227,30 +231,22 @@ def update_dashboard_from_packet(data):
         state.last_lap_ms = last_lap_ms
         state.lap_distance = struct.unpack_from("<f", data, offset + 20)[0]
         
-    global previous_lap_distance
+        global previous_lap_distance
 
-    if previous_lap_distance is not None:
-        jump = abs(state.lap_distance - previous_lap_distance)
+        if render is not None and previous_lap_distance is not None:
+            jump = abs(state.lap_distance - previous_lap_distance)
 
-        if jump > 500:
-            print("\n\n===== HUGE LAP DISTANCE JUMP =====")
-            print(f"Lap: {state.lap}")
-            print(f"Previous distance: {previous_lap_distance:.2f}")
-            print(f"New distance: {state.lap_distance:.2f}")
-            print(f"Jump: {jump:.2f} m")
-            print(f"Player car index: {player_car_index}")
-            print(f"Header size: {header_size}")
-            print("==================================\n\n")
+            if jump > 500:
+                print("\n\n===== HUGE LAP DISTANCE JUMP =====")
+                print(f"Lap: {state.lap}")
+                print(f"Previous distance: {previous_lap_distance:.2f}")
+                print(f"New distance: {state.lap_distance:.2f}")
+                print(f"Jump: {jump:.2f} m")
+                print(f"Player car index: {player_car_index}")
+                print(f"Header size: {header_size}")
+                print("==================================\n\n")
 
         previous_lap_distance = state.lap_distance
-
-        # below is code to print the raw lap data bieng sent by the game to the console. this is for debugging
-        print(
-            f"RAW LAP DATA | "
-            f"lap={lap} | "
-            f"distance={state.lap_distance:.2f} | "
-            f"time={current_lap_ms}"
-        )
 
         state.lap_invalid = bool(current_lap_invalid)
 
@@ -260,7 +256,8 @@ def update_dashboard_from_packet(data):
         # the for loop below is used to iterate through all of the cars in the race and extract their position and total distance from the data being sent by the game.
         # this data is then stored in the all_cars list as a dictionary with the keys "index", "position", and "total_distance"
         # the range is 22 to account for the maximum number of cars in the race. 
-        for car_index in range(22):
+        car_count = min(22, (len(data) - header_size) // LAP_DATA_SIZE)
+        for car_index in range(car_count):
             car_offset = header_size + (car_index * LAP_DATA_SIZE)
 
             total_distance = struct.unpack_from("<f", data, car_offset + 24)[0]
@@ -297,8 +294,9 @@ def update_dashboard_from_packet(data):
 
         latest_lap["behind"] = behind_display
 
-        recorder.record(state) # record the state of the players car after updating the latest lap data
-        print_dashboard()
+        if render is not None:
+            recorder.record(state)
+            render()
         return True
 
     if packet_id == CAR_TELEMETRY_PACKET_ID:
@@ -330,7 +328,8 @@ def update_dashboard_from_packet(data):
         state.rpm = rpm
         state.drs = bool(drs)
 
-        print_dashboard()
+        if render is not None:
+            render()
         return True
 
     if packet_id == CAR_STATUS_PACKET_ID:
@@ -348,7 +347,8 @@ def update_dashboard_from_packet(data):
         state.tyre_compound = tyre_name(visual_tyre)
         state.tyre_age = tyre_age
 
-        print_dashboard()
+        if render is not None:
+            render()
         return True
 
     return False

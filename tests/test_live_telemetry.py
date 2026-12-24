@@ -12,6 +12,10 @@ SPEC.loader.exec_module(live_telemetry)
 class ParsePacketHeaderTests(unittest.TestCase):
     def _build_packet(self, header_size, packet_id_offset, player_car_index_offset, packet_id, player_car_index):
         data = bytearray(header_size + 256)
+        if header_size == 29:
+            data[:2] = (2025).to_bytes(2, "little")
+            data[2] = 25
+            data[5] = 2  # A packet version must not be mistaken for a legacy ID.
         data[packet_id_offset] = packet_id
         data[player_car_index_offset] = player_car_index
         return bytes(data)
