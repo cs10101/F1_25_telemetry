@@ -1,4 +1,8 @@
+import argparse
+import ipaddress
+import signal
 import socket
+import sys
 import struct
 
 from telemetry.state import TelemetryState
@@ -116,7 +120,8 @@ def print_dashboard():
 def parse_packet_header(data):
 
     # this for loop is used to iterate through the HEADER_CANDIDATES list and check if the packet is valid
-    for header_size, packet_id_offset, player_car_index_offset in HEADER_CANDIDATES:
+    candidates = HEADER_CANDIDATES[1:] if data[:2] == b"\xe9\x07" else HEADER_CANDIDATES
+    for header_size, packet_id_offset, player_car_index_offset in candidates:
 
         # if the length of the data is less than the header size, then the packet is not valid and it will continue to the next iteration of the for loop
         if len(data) < header_size:
@@ -131,6 +136,8 @@ def parse_packet_header(data):
             continue
 
         player_car_index = data[player_car_index_offset]
+        if player_car_index >= 22:
+            continue
 
         # the required size of the packet is calculated based on the header size, packetID, and the player car index
         # if the packet ID is MOTION_PACKET_ID, then the required size is calculated as the header size plus the player car index multiplied by the MOTION_DATA_SIZE plus the
@@ -155,7 +162,7 @@ def parse_packet_header(data):
 
 # this fucntion is used to update the dashboard with the latest data being sent by the game.
 # it will parse the data being sent by the game and update the latest_lap, latest_car, and the latest_status dictionaries with the latest data as well as the state of the players car
-def update_dashboard_from_packet(data):
+def update_dashboard_from_packet(data, *, render=print_dashboard):
     header = parse_packet_header(data)
     if header is None:
         return False
@@ -227,30 +234,22 @@ def update_dashboard_from_packet(data):
         state.last_lap_ms = last_lap_ms
         state.lap_distance = struct.unpack_from("<f", data, offset + 20)[0]
         
-    global previous_lap_distance
+        global previous_lap_distance
 
-    if previous_lap_distance is not None:
-        jump = abs(state.lap_distance - previous_lap_distance)
+        if render is not None and previous_lap_distance is not None:
+            jump = abs(state.lap_distance - previous_lap_distance)
 
-        if jump > 500:
-            print("\n\n===== HUGE LAP DISTANCE JUMP =====")
-            print(f"Lap: {state.lap}")
-            print(f"Previous distance: {previous_lap_distance:.2f}")
-            print(f"New distance: {state.lap_distance:.2f}")
-            print(f"Jump: {jump:.2f} m")
-            print(f"Player car index: {player_car_index}")
-            print(f"Header size: {header_size}")
-            print("==================================\n\n")
+            if jump > 500:
+                print("\n\n===== HUGE LAP DISTANCE JUMP =====")
+                print(f"Lap: {state.lap}")
+                print(f"Previous distance: {previous_lap_distance:.2f}")
+                print(f"New distance: {state.lap_distance:.2f}")
+                print(f"Jump: {jump:.2f} m")
+                print(f"Player car index: {player_car_index}")
+                print(f"Header size: {header_size}")
+                print("==================================\n\n")
 
         previous_lap_distance = state.lap_distance
-
-        # below is code to print the raw lap data bieng sent by the game to the console. this is for debugging
-        print(
-            f"RAW LAP DATA | "
-            f"lap={lap} | "
-            f"distance={state.lap_distance:.2f} | "
-            f"time={current_lap_ms}"
-        )
 
         state.lap_invalid = bool(current_lap_invalid)
 
@@ -260,7 +259,8 @@ def update_dashboard_from_packet(data):
         # the for loop below is used to iterate through all of the cars in the race and extract their position and total distance from the data being sent by the game.
         # this data is then stored in the all_cars list as a dictionary with the keys "index", "position", and "total_distance"
         # the range is 22 to account for the maximum number of cars in the race. 
-        for car_index in range(22):
+        car_count = min(22, (len(data) - header_size) // LAP_DATA_SIZE)
+        for car_index in range(car_count):
             car_offset = header_size + (car_index * LAP_DATA_SIZE)
 
             total_distance = struct.unpack_from("<f", data, car_offset + 24)[0]
@@ -298,7 +298,8 @@ def update_dashboard_from_packet(data):
         latest_lap["behind"] = behind_display
 
         recorder.record(state) # record the state of the players car after updating the latest lap data
-        print_dashboard()
+        if render is not None:
+            render()
         return True
 
     if packet_id == CAR_TELEMETRY_PACKET_ID:
@@ -330,7 +331,8 @@ def update_dashboard_from_packet(data):
         state.rpm = rpm
         state.drs = bool(drs)
 
-        print_dashboard()
+        if render is not None:
+            render()
         return True
 
     if packet_id == CAR_STATUS_PACKET_ID:
@@ -348,40 +350,70 @@ def update_dashboard_from_packet(data):
         state.tyre_compound = tyre_name(visual_tyre)
         state.tyre_age = tyre_age
 
-        print_dashboard()
+        if render is not None:
+            render()
         return True
 
     return False
 
 # this is the main function which is used to start the UDP socket and listen for data being sent by the game. it will call the update_dashboard_from_packet() function to update the dashboard
 # it will also call the recorder.record() function to record the state of the players car throughout the session.
+def port_number(value):
+    number = int(value)
+    if not 1 <= number <= 65535:
+        raise argparse.ArgumentTypeError("UDP port must be between 1 and 65535")
+    return number
+
+
 def main():
+    parser = argparse.ArgumentParser(description="Record F1 25 UDP telemetry and optionally relay a copy.")
+    parser.add_argument("--port", type=port_number, default=UDP_PORT)
+    parser.add_argument("--forward-to", type=ipaddress.IPv4Address, metavar="MAC_IP")
+    parser.add_argument("--forward-port", type=port_number, default=UDP_PORT)
+    parser.add_argument("--quiet", action="store_true", help="Log session events without redrawing the terminal")
+    args = parser.parse_args()
+    if args.forward_to is not None and (
+        args.forward_to.is_multicast or args.forward_to.is_unspecified or
+        args.forward_to == ipaddress.IPv4Address("255.255.255.255")
+    ):
+        parser.error("--forward-to must be a unicast IPv4 address")
+
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    render = None if args.quiet else print_dashboard
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.bind((UDP_IP, UDP_PORT))
-
-        print("Listening for live F1 25 telemetry...")
-
-        recorder.start()
-
-        # the try and except block is used to handle the KeyboardInterrupt exception which is raised when the user presses Ctrl+c to stop the program
+        sock.bind((UDP_IP, args.port))
+        print(f"Listening for F1 25 telemetry on UDP {args.port}", flush=True)
+        forward = None
         try:
+            if args.forward_to is not None:
+                forward = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                forward.connect((str(args.forward_to), args.forward_port))
+                forward.setblocking(False)
+                own_sender = forward.getsockname()
+                print(f"Forwarding F1 25 packets to {args.forward_to}:{args.forward_port}", flush=True)
+            recorder.start()
+            warned = False
             while True:
-                data, _ = sock.recvfrom(4096)
-                update_dashboard_from_packet(data)
-
-                #recorder.record(state)
-
-                if state.world_x is not None:
-                    print(
-                        f"\nMOTION TEST | "
-                        f"X: {state.world_x:.2f} | "
-                        f"Y: {state.world_y:.2f} | "
-                        f"Z: {state.world_z:.2f}"
-                    )
+                data, sender = sock.recvfrom(65535)
+                if forward is not None and sender == own_sender:
+                    continue  # Ignore our own copy if the destination points back here.
+                if forward is not None and len(data) >= 29 and data[:2] == b"\xe9\x07":
+                    try:
+                        forward.send(data)
+                        warned = False
+                    except OSError as error:
+                        if not warned:
+                            print(f"Forwarding failed; server recording continues: {error}",
+                                  file=sys.stderr, flush=True)
+                            warned = True
+                update_dashboard_from_packet(data, render=render)
         except KeyboardInterrupt:
-            recorder.stop() # recorder is also stopped in the event of a KeyboardInterrupt
-            print("\nTelemetry listener stopped.")
+            print("Telemetry listener stopped.")
+        finally:
+            recorder.stop()
+            if forward is not None:
+                forward.close()
 
-# this is the entry point of the program. it will call the main() function to start the UDP socket and listen for data being sent by the game
+
 if __name__ == "__main__":
     main()
