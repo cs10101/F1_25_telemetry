@@ -120,12 +120,8 @@ def print_dashboard():
 def parse_packet_header(data):
 
     # this for loop is used to iterate through the HEADER_CANDIDATES list and check if the packet is valid
-<<<<<<< HEAD
     is_f1_25 = data[:2] == b"\xe9\x07"
     candidates = HEADER_CANDIDATES[1:] if is_f1_25 else HEADER_CANDIDATES
-=======
-    candidates = HEADER_CANDIDATES[1:] if data[:2] == b"\xe9\x07" else HEADER_CANDIDATES
->>>>>>> c09310e80e72ae09fa8db9941e068e3901c66824
     for header_size, packet_id_offset, player_car_index_offset in candidates:
 
         # if the length of the data is less than the header size, then the packet is not valid and it will continue to the next iteration of the for loop
@@ -302,13 +298,11 @@ def update_dashboard_from_packet(data, *, render=print_dashboard):
 
         latest_lap["behind"] = behind_display
 
-<<<<<<< HEAD
-        if render is not None:
+        # Terminal quiet mode still records if its recorder is started.
+        # Desktop mode owns its own recorder, and demo mode never starts one.
+        if recorder.writer is not None:
             recorder.record(state)
-=======
-        recorder.record(state) # record the state of the players car after updating the latest lap data
         if render is not None:
->>>>>>> c09310e80e72ae09fa8db9941e068e3901c66824
             render()
         return True
 

@@ -9,6 +9,8 @@ import tkinter as tk
 
 import live_telemetry as telemetry
 from telemetry.analysis_view import AnalysisView, SessionAnalysis
+from telemetry.circle_of_doom import CircleOfDoomView, LiveCircleOfDoomView
+from telemetry.race_field import RaceField
 
 BG, CARD, EDGE = "#0a0e15", "#111925", "#263347"
 WHITE, MUTE, RED, GREEN, BLUE = "#f2f5fa", "#a7b4c7", "#ff5867", "#4fe0a6", "#61adff"
@@ -59,6 +61,7 @@ class PitWall:
         self.readings, self.bars = {}, {}
         self.error = None
         self.analysis = SessionAnalysis()
+        self.race_field = RaceField()
         self.active_tab = "live"
         self.session_uid = None
         root.title("F1 25 • Pit Wall")
@@ -111,8 +114,10 @@ class PitWall:
         nav = tk.Frame(self.root, bg=BG)
         nav.pack(fill="x", padx=26, pady=(0, 3))
         self.tab_buttons = {}
-        for key, text in (("live", "Live"), ("analysis", "Analysis")):
-            button = tk.Button(nav, text=text, width=11,
+        tabs = [("live", "Live"), ("analysis", "Analysis")]
+        tabs.append(("strategy", "Circle of Doom"))
+        for key, text in tabs:
+            button = tk.Button(nav, text=text, width=15 if key == "strategy" else 11,
                                command=lambda key=key: self.show_tab(key))
             button.pack(side="left", padx=(0, 8))
             self.tab_buttons[key] = button
@@ -124,6 +129,9 @@ class PitWall:
         body.grid(row=0, column=0, sticky="nsew")
         self.analysis_view = AnalysisView(content, self.analysis)
         self.analysis_view.grid(row=0, column=0, sticky="nsew")
+        self.strategy_view = (CircleOfDoomView(content) if self.args.demo else
+                              LiveCircleOfDoomView(content, self.race_field))
+        self.strategy_view.grid(row=0, column=0, sticky="nsew")
         self.show_tab("live")
         for i in range(4):
             body.columnconfigure(i, weight=1, uniform="cols")
@@ -176,12 +184,14 @@ class PitWall:
 
     def show_tab(self, name):
         self.active_tab = name
-        view = self.analysis_view if name == "analysis" else self.live_view
+        view = {"live": self.live_view, "analysis": self.analysis_view}[name] if name != "strategy" else self.strategy_view
         view.tkraise()
         for key, button in self.tab_buttons.items():
             button.configure(relief="sunken" if key == name else "raised")
         if name == "analysis":
             self.analysis_view.render(time.monotonic(), force=True)
+        elif name == "strategy":
+            self.strategy_view.render(time.monotonic(), force=True)
 
     def clear_session(self):
         # A new game session must not inherit values or a track from the last one.
@@ -200,7 +210,13 @@ class PitWall:
             self.csv.recording_started = False
 
     def receive(self, data, now):
-        # Only actual decoded packets refresh the connection indicator.
+        # The field receives whole session/participant/lap packets, including
+        # packet IDs which the existing single-player decoder does not use.
+        if not self.args.demo:
+            self.race_field.ingest(data, now)
+            if data[:2] == b"\xea\x07":
+                return  # 2026 layouts are not the existing 2025 UDP format.
+        # Only actual decoded player packets refresh the connection indicator.
         header = telemetry.parse_packet_header(data)
         if header is None:
             return
@@ -308,6 +324,8 @@ class PitWall:
                     bar.create_rectangle(0, 0, w * max(0, min(1, v)), 4, fill=colour, width=0)
         if self.active_tab == "analysis":
             self.analysis_view.render(now)
+        elif self.active_tab == "strategy":
+            self.strategy_view.render(now)
         else:
             self.draw_track()
             self.draw_speed(now)
